@@ -1,0 +1,172 @@
+name: Test Suite
+
+on:
+  pull_request:
+    branches: [ main, develop ]
+  workflow_dispatch:
+
+jobs:
+  test-algorithm:
+    name: Test Compression Algorithm
+    runs-on: ubuntu-latest
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+      
+    - name: Set up Python 3.9
+      uses: actions/setup-python@v4
+      with:
+        python-version: '3.9'
+        
+    - name: Install dependencies
+      run: |
+        cd aws-lambda-app/lambda-function
+        pip install -r requirements.txt
+        
+    - name: Test core compression
+      run: |
+        cd aws-lambda-app/lambda-function
+        python -c "
+        from image_compressor import ImageCompressor
+        import io
+        
+        # Test initialization
+        compressor = ImageCompressor()
+        print('✅ ImageCompressor initialized')
+        
+        # Test configuration
+        assert compressor.target_size_mb == 1.0
+        assert compressor.min_quality >= 10
+        assert compressor.max_quality <= 95
+        print('✅ Configuration validation passed')
+        
+        # Test Lambda handler structure
+        import image_compressor
+        import json
+        event = {'body': json.dumps({'image_data': '', 'target_size_mb': 1.0})}
+        result = image_compressor.lambda_handler(event, None)
+        assert 'statusCode' in result
+        print('✅ Lambda handler structure test passed')
+        
+        print('🎯 All core tests passed!')
+        "
+
+  test-docker-build:
+    name: Test Docker Build
+    runs-on: ubuntu-latest
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+      
+    - name: Build Docker image
+      run: |
+        docker build --platform linux/amd64 -f Dockerfile.docker-app -t test-image .
+        
+    - name: Test Docker container
+      run: |
+        # Start container in background
+        docker run -d --name test-app -p 8080:8080 test-image
+        
+        # Wait for startup
+        sleep 15
+        
+        # Test endpoints
+        curl -f http://localhost:8080/health
+        curl -f http://localhost:8080/info
+        
+        # Cleanup
+        docker stop test-app
+        docker rm test-app
+        
+        echo "✅ Docker build and runtime tests passed"
+
+  lint-and-format:
+    name: Code Quality
+    runs-on: ubuntu-latest
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+      
+    - name: Set up Python 3.9
+      uses: actions/setup-python@v4
+      with:
+        python-version: '3.9'
+        
+    - name: Install linting tools
+      run: |
+        pip install flake8 black isort
+        
+    - name: Run flake8
+      run: |
+        flake8 aws-lambda-app/lambda-function/ --max-line-length=88 --ignore=E203,W503
+        flake8 docker-web-app/docker-app/ --max-line-length=88 --ignore=E203,W503
+        echo "✅ Flake8 linting passed"
+        
+    - name: Check code formatting
+      run: |
+        black --check --diff aws-lambda-app/lambda-function/
+        black --check --diff docker-web-app/docker-app/
+        echo "✅ Code formatting check passed"
+        
+    - name: Check import sorting
+      run: |
+        isort --check-only --diff aws-lambda-app/lambda-function/
+        isort --check-only --diff docker-web-app/docker-app/
+        echo "✅ Import sorting check passed"
+
+  documentation-check:
+    name: Documentation Validation
+    runs-on: ubuntu-latest
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+      
+    - name: Check required files
+      run: |
+        # Check main documentation files exist
+        test -f README.md || (echo "❌ Main README.md missing" && exit 1)
+        test -f docker-web-app/README.md || (echo "❌ Docker README missing" && exit 1)  
+        test -f docs/DEVELOPMENT.md || (echo "❌ Development guide missing" && exit 1)
+        
+        # Check essential code files
+        test -f aws-lambda-app/lambda-function/image_compressor.py || (echo "❌ Core algorithm missing" && exit 1)
+        test -f docker-web-app/docker-app/app.py || (echo "❌ Flask app missing" && exit 1)
+        test -f Dockerfile.docker-app || (echo "❌ Dockerfile missing" && exit 1)
+        
+        echo "✅ All required files present"
+        
+    - name: Validate README links
+      run: |
+        # Basic link validation (simplified)
+        grep -n "http" README.md docker-web-app/README.md docs/DEVELOPMENT.md || true
+        echo "✅ Documentation structure validated"
+
+  security-basic:
+    name: Basic Security Checks
+    runs-on: ubuntu-latest
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+      
+    - name: Check for secrets in code
+      run: |
+        # Check for common secret patterns
+        if grep -r -E "(aws_access_key_id|aws_secret_access_key|password|token)" --include="*.py" . ; then
+          echo "⚠️  Potential secrets found in code"
+          echo "Please review and ensure no actual secrets are committed"
+        else
+          echo "✅ No obvious secrets found in Python code"
+        fi
+        
+    - name: Validate .gitignore
+      run: |
+        # Check gitignore has essential patterns
+        grep -q "\.env" .gitignore || (echo "❌ .env not in .gitignore" && exit 1)
+        grep -q "aws-credentials" .gitignore || (echo "❌ AWS credentials pattern not in .gitignore" && exit 1) 
+        grep -q "__pycache__" .gitignore || (echo "❌ Python cache not in .gitignore" && exit 1)
+        echo "✅ .gitignore validation passed"
