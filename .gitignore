@@ -1,0 +1,158 @@
+# Image Compressor Apps - .gitignore
+
+# ===================
+# Python
+# ===================
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+env/
+venv/
+test-env/
+ENV/
+env.bak/
+venv.bak/
+*.egg-info/
+dist/
+build/
+
+# ===================
+# IDE & Editors
+# ===================
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+
+# ===================
+# AWS & Deployment
+# ===================
+.aws-sam/
+*.zip
+*.tar.gz
+node_modules/
+.serverless/
+
+# AWS credentials (should never be committed)
+.env
+.env.local
+.env.development.local
+.env.test.local
+.env.production.local
+aws-credentials.json
+
+# ===================
+# Docker
+# ===================
+.dockerignore
+docker-compose.override.yml
+
+# ===================
+# Logs & Temp Files
+# ===================
+*.log
+logs/
+tmp/
+temp/
+.tmp/
+
+# ===================
+# Test Files & Images
+# ===================
+# Large test images (keep small samples only)
+tests/images/large/
+tests/images/*.jpg
+tests/images/*.jpeg  
+tests/images/*.png
+tests/images/*.webp
+tests/images/*.gif
+!tests/images/sample-*.jpg
+!tests/images/test-*.png
+
+# Test outputs
+compressed_*
+output_*
+test_output/
+
+# ===================
+# Archive & Backup
+# ===================
+# Keep archive folder but ignore very large files
+archive/*.jpg
+archive/*.jpeg
+archive/*.png
+archive/*.webp
+archive/*.zip
+!archive/*.py
+!archive/README.md
+
+# ===================
+# CI/CD & GitHub
+# ===================
+.github/secrets/
+
+# ===================
+# Development
+# ===================
+# Local configuration
+local_config.json
+config.local.json
+
+# Performance testing
+benchmark/
+profiling/
+
+# Coverage reports
+htmlcov/
+.coverage
+.coverage.*
+coverage.xml
+*.cover
+.hypothesis/
+
+# ===================
+# Specific to this project
+# ===================
+# SAM CLI
+.aws-sam/
+samconfig.toml
+
+# ECR & ECS temporary files
+task-definition-*.json
+service-config-*.json
+
+# Local deployment tracking
+.deployment-state
+
+# Large deployment packages
+image-compressor-*.zip
+lambda-package-*.zip
+
+# Local Docker build artifacts  
+.docker-build-cache/
+
+# ===================
+# OS Generated Files
+# ===================
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Desktop.ini
+
+# ===================
+# Security & Secrets
+# ===================
+*.key
+*.pem
+*.cert
+secrets.json
+credentials.json
+.secrets/
