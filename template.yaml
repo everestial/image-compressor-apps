@@ -1,0 +1,80 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+
+Description: Image Compressor Lambda Function
+
+Globals:
+  Function:
+    Timeout: 30
+    MemorySize: 1024
+
+Resources:
+  ImageCompressorFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: ImageCompressorFunction
+      CodeUri: aws-lambda-app/lambda-function/
+      Handler: image_compressor.lambda_handler
+      Runtime: python3.9
+      MemorySize: 1024
+      Timeout: 30
+      Environment:
+        Variables:
+          PYTHONPATH: /var/task
+      Events:
+        CompressImage:
+          Type: Api
+          Properties:
+            Path: /compress
+            Method: post
+            Cors:
+              AllowMethods: "'POST, OPTIONS'"
+              AllowHeaders: "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token'"
+              AllowOrigin: "'*'"
+        HealthCheck:
+          Type: Api
+          Properties:
+            Path: /health
+            Method: get
+            Cors:
+              AllowMethods: "'GET, OPTIONS'"
+              AllowHeaders: "'Content-Type'"
+              AllowOrigin: "'*'"
+
+  # Simple Lambda function for health checks
+  HealthCheckFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: ImageCompressorHealthCheck
+      InlineCode: |
+        import json
+        def lambda_handler(event, context):
+            return {
+                'statusCode': 200,
+                'headers': {
+                    'Content-Type': 'application/json',
+                    'Access-Control-Allow-Origin': '*'
+                },
+                'body': json.dumps({
+                    'status': 'healthy',
+                    'service': 'image-compressor-lambda',
+                    'version': '1.0.0'
+                })
+            }
+      Handler: index.lambda_handler
+      Runtime: python3.9
+      Events:
+        HealthAPI:
+          Type: Api
+          Properties:
+            Path: /health
+            Method: get
+
+Outputs:
+  ImageCompressorApi:
+    Description: "API Gateway endpoint URL for Image Compressor function"
+    Value: !Sub "https://${ServerlessRestApi}.execute-api.${AWS::Region}.amazonaws.com/Prod/compress"
+    
+  HealthCheckUrl:
+    Description: "Health check endpoint URL"
+    Value: !Sub "https://${ServerlessRestApi}.execute-api.${AWS::Region}.amazonaws.com/Prod/health"
