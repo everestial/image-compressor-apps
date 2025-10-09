@@ -1,6 +1,17 @@
+#!/usr/bin/env python3
 """
-Image compression module to reduce image file sizes below 1MB.
-This module will be used in AWS Lambda to compress uploaded images.
+Unified Image Compression Module
+This module provides both AWS Lambda handler and CLI functionality for image compression.
+
+Usage:
+    # As AWS Lambda function
+    - Deploy to AWS Lambda and use lambda_handler(event, context)
+    
+    # As CLI tool
+    python image_compressor.py input_image.jpg [output_image.jpg] [options]
+    
+    # Local testing
+    python image_compressor.py --help
 """
 
 from PIL import Image
@@ -8,6 +19,9 @@ import io
 import json
 import base64
 import math
+import argparse
+import os
+import sys
 
 
 class ImageCompressor:
@@ -90,13 +104,7 @@ class ImageCompressor:
         return img.resize((new_width, new_height), Image.LANCZOS)
     
     def compress_with_format_and_quality(self, image, output_format='JPEG', quality=85):
-        """Compress image with specified format and quality.
-        
-        Args:
-            image: PIL Image object
-            output_format: 'JPEG', 'PNG', 'WEBP', 'TIFF'
-            quality: Quality setting (1-100, only applicable to formats that support it)
-        """
+        """Compress image with specified format and quality."""
         output_buffer = io.BytesIO()
         
         if output_format not in self.supported_formats:
@@ -165,103 +173,115 @@ class ImageCompressor:
             target_size_bytes = self.target_size_bytes
         
         # Validate output format
+        output_format = output_format.upper()
         if output_format not in self.supported_formats:
-            raise ValueError(f"Unsupported format: {output_format}. Supported: {list(self.supported_formats.keys())}")
-            
+            output_format = 'JPEG'
+        
+        format_info = self.supported_formats[output_format]
+        
         try:
             # Load the image
             image = Image.open(io.BytesIO(image_data))
             original_size = len(image_data)
             original_dimensions = image.size
             
-            print(f"Original image: {original_dimensions[0]}x{original_dimensions[1]}, Size: {original_size} bytes")
-            print(f"Target format: {output_format}")
+            print(f"📸 Original image: {original_dimensions[0]}x{original_dimensions[1]}, Size: {original_size:,} bytes ({original_size/1024/1024:.2f} MB)")
+            print(f"🎯 Target format: {output_format}")
             
-            # Apply resize if requested
+            # Apply resize if requested (even if under target size)
             current_image = image.copy()
             dimensions_changed = False
             
             if resize_mode != 'max_dimension' or resize_value or resize_width or resize_height:
-                # Custom resize requested
-                current_image = self.resize_image(current_image, resize_mode, resize_value, resize_width, resize_height)
-                dimensions_changed = (current_image.size != original_dimensions)
-                if dimensions_changed:
-                    print(f"Resized to: {current_image.size} using {resize_mode} mode")
-            elif max(original_dimensions) > self.max_dimension:
-                # Default resize for oversized images
-                current_image = self.resize_image(current_image, 'max_dimension', self.max_dimension)
-                dimensions_changed = True
-                print(f"Auto-resized to: {current_image.size}")
+                resized_image = self.resize_image(current_image, resize_mode, resize_value, resize_width, resize_height)
+                if resized_image.size != current_image.size:
+                    current_image = resized_image
+                    dimensions_changed = True
+                    print(f"🔄 Resized to: {current_image.size}")
             
-            # Check if we need compression or if current size is acceptable
-            test_compressed = self.compress_with_format_and_quality(current_image, output_format, self.max_quality)
-            test_size = len(test_compressed)
+            # Check if we still need compression after resize
+            test_compressed = self.compress_with_format_and_quality(current_image, output_format, 95 if format_info['supports_quality'] else None)
             
-            # If already under target size with high quality, use it
-            if test_size <= target_size_bytes:
-                print(f"Image fits target size with high quality ({output_format})")
-                best_result = {
+            if len(test_compressed) <= target_size_bytes:
+                # Already under target size, use high quality
+                return {
                     'compressed_data': test_compressed,
-                    'quality_used': self.max_quality,
-                    'final_size': test_size
+                    'original_size': original_size,
+                    'final_size': len(test_compressed),
+                    'compression_ratio': original_size / len(test_compressed),
+                    'quality_used': 95 if format_info['supports_quality'] else 'max',
+                    'dimensions_changed': dimensions_changed,
+                    'original_dimensions': original_dimensions,
+                    'final_dimensions': current_image.size,
+                    'output_format': output_format,
+                    'resize_mode': resize_mode,
+                    'resize_value': resize_value,
+                    'resize_width': resize_width,
+                    'resize_height': resize_height
                 }
-            else:
-                # Need to optimize quality (for formats that support it)
-                format_info = self.supported_formats[output_format]
-                best_result = None
-                
-                if format_info['supports_quality']:
-                    # Binary search for optimal quality
-                    low_quality = self.min_quality
-                    high_quality = self.max_quality
-                    
-                    while low_quality <= high_quality:
-                        mid_quality = (low_quality + high_quality) // 2
-                        compressed_data = self.compress_with_format_and_quality(current_image, output_format, mid_quality)
-                        compressed_size = len(compressed_data)
-                        
-                        print(f"Trying {output_format} quality {mid_quality}: {compressed_size} bytes")
-                        
-                        if compressed_size <= target_size_bytes:
-                            # This quality works, try to see if we can use higher quality
-                            best_result = {
-                                'compressed_data': compressed_data,
-                                'quality_used': mid_quality,
-                                'final_size': compressed_size
-                            }
-                            low_quality = mid_quality + 1
-                        else:
-                            # Quality too high, try lower
-                            high_quality = mid_quality - 1
-                else:
-                    # Format doesn't support quality, use default compression
-                    compressed_data = self.compress_with_format_and_quality(current_image, output_format)
-                    best_result = {
-                        'compressed_data': compressed_data,
-                        'quality_used': 'default',
-                        'final_size': len(compressed_data)
-                    }
             
-            # If no quality worked, try further reducing dimensions
-            if best_result is None:
-                print("No quality/compression setting worked, reducing dimensions further...")
-                # Try reducing dimensions more aggressively
-                test_compress = self.compress_with_format_and_quality(current_image, output_format, self.min_quality if self.supported_formats[output_format]['supports_quality'] else 85)
-                scale_factor = math.sqrt(target_size_bytes / len(test_compress))
+            # If format doesn't support quality, try fallback dimension reduction
+            if not format_info['supports_quality']:
+                print("⚡ Format doesn't support quality adjustment, reducing dimensions...")
+                
+                # Calculate scale factor needed
+                scale_factor = math.sqrt(target_size_bytes / len(test_compressed))
                 new_dimension = int(min(current_image.size) * scale_factor * 0.8)  # 20% buffer
                 
-                current_image = self.resize_image(current_image, 'max_dimension', max(new_dimension, 200))  # Minimum 200px
+                current_image = self.resize_image(current_image, 'max_dimension', max(new_dimension, 200))
                 dimensions_changed = True
-                print(f"Further reduced to: {current_image.size}")
+                print(f"🔄 Further resized to: {current_image.size}")
                 
-                # Try compression again with appropriate quality
-                quality_to_use = self.min_quality if self.supported_formats[output_format]['supports_quality'] else 85
-                compressed_data = self.compress_with_format_and_quality(current_image, output_format, quality_to_use)
+                compressed_data = self.compress_with_format_and_quality(current_image, output_format)
                 best_result = {
                     'compressed_data': compressed_data,
-                    'quality_used': quality_to_use,
+                    'quality_used': 'max',
                     'final_size': len(compressed_data)
                 }
+            else:
+                # Binary search for optimal quality (for formats that support quality)
+                low_quality = self.min_quality
+                high_quality = self.max_quality
+                best_result = None
+                
+                print("🔍 Finding optimal compression quality...")
+                while low_quality <= high_quality:
+                    mid_quality = (low_quality + high_quality) // 2
+                    compressed_data = self.compress_with_format_and_quality(current_image, output_format, mid_quality)
+                    compressed_size = len(compressed_data)
+                    
+                    print(f"   Quality {mid_quality}: {compressed_size:,} bytes ({compressed_size/1024/1024:.2f} MB)")
+                    
+                    if compressed_size <= target_size_bytes:
+                        # This quality works, try to see if we can use higher quality
+                        best_result = {
+                            'compressed_data': compressed_data,
+                            'quality_used': mid_quality,
+                            'final_size': compressed_size
+                        }
+                        low_quality = mid_quality + 1
+                    else:
+                        # Quality too high, try lower
+                        high_quality = mid_quality - 1
+                
+                # If no quality worked, try further reducing dimensions
+                if best_result is None:
+                    print("⚡ No quality setting worked, reducing dimensions further...")
+                    # Try reducing dimensions more aggressively
+                    scale_factor = math.sqrt(target_size_bytes / len(self.compress_with_format_and_quality(current_image, output_format, self.min_quality)))
+                    new_dimension = int(min(current_image.size) * scale_factor * 0.8)  # 20% buffer
+                    
+                    current_image = self.resize_image(current_image, 'max_dimension', max(new_dimension, 200))
+                    dimensions_changed = True
+                    print(f"🔄 Further resized to: {current_image.size}")
+                    
+                    # Try compression again with minimum quality
+                    compressed_data = self.compress_with_format_and_quality(current_image, output_format, self.min_quality)
+                    best_result = {
+                        'compressed_data': compressed_data,
+                        'quality_used': self.min_quality,
+                        'final_size': len(compressed_data)
+                    }
             
             compression_ratio = original_size / best_result['final_size']
             
@@ -275,7 +295,7 @@ class ImageCompressor:
                 'original_dimensions': original_dimensions,
                 'final_dimensions': current_image.size,
                 'output_format': output_format,
-                'resize_mode': resize_mode if dimensions_changed else 'none',
+                'resize_mode': resize_mode,
                 'resize_value': resize_value,
                 'resize_width': resize_width,
                 'resize_height': resize_height
@@ -406,11 +426,164 @@ def lambda_handler(event, context):
         }
 
 
-# For local testing
-if __name__ == "__main__":
-    # Test the image compressor locally
-    print("Image compressor module loaded successfully!")
+def format_bytes(bytes_size):
+    """Format bytes to human readable format."""
+    if bytes_size >= 1024 * 1024:
+        return f"{bytes_size / (1024 * 1024):.2f} MB"
+    elif bytes_size >= 1024:
+        return f"{bytes_size / 1024:.1f} KB"
+    else:
+        return f"{bytes_size} bytes"
+
+
+def main():
+    """CLI main function."""
+    parser = argparse.ArgumentParser(
+        description="Compress images with multiple formats and resize options",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""
+Examples:
+    python image_compressor.py photo.jpg
+    python image_compressor.py photo.png compressed_photo.jpg --format WEBP
+    python image_compressor.py large_image.jpg --target-size-mb 0.5 --resize-mode percentage --resize-value 75
+    python image_compressor.py image.png output.jpg --resize-mode fixed_width --resize-width 800
+    python image_compressor.py image.jpg --format WEBP --resize-mode max_dimension --resize-value 1200
+        """
+    )
+    
+    parser.add_argument('input_image', help='Input image file path')
+    parser.add_argument('output_image', nargs='?', help='Output image file path (default: adds "_compressed" to input name)')
+    parser.add_argument('--target-size-mb', type=float, default=1.0, help='Target file size in MB (default: 1.0)')
+    
+    # Format options
+    parser.add_argument('--format', choices=['JPEG', 'PNG', 'WEBP', 'TIFF'], default='JPEG', 
+                        help='Output format (default: JPEG)')
+    
+    # Resize options
+    parser.add_argument('--resize-mode', choices=['percentage', 'max_dimension', 'fixed_width', 'fixed_height', 'exact'], 
+                        default='max_dimension', help='Resize mode (default: max_dimension)')
+    parser.add_argument('--resize-value', type=int, help='Value for percentage or max_dimension modes')
+    parser.add_argument('--resize-width', type=int, help='Width for fixed_width or exact modes')
+    parser.add_argument('--resize-height', type=int, help='Height for fixed_height or exact modes')
+    
+    args = parser.parse_args()
+    
+    # Validate input file
+    if not os.path.exists(args.input_image):
+        print(f"❌ Error: Input file '{args.input_image}' not found")
+        sys.exit(1)
+    
+    # Get format extension from compressor class
     compressor = ImageCompressor()
-    print(f"Target size: {compressor.target_size_mb}MB ({compressor.target_size_bytes} bytes)")
-    print(f"Quality range: {compressor.min_quality} - {compressor.max_quality}")
-    print(f"Max dimension: {compressor.max_dimension}px")
+    format_extension = compressor.supported_formats[args.format]['extension']
+    
+    # Generate output filename if not provided
+    if args.output_image is None:
+        input_path = os.path.splitext(args.input_image)
+        args.output_image = f"{input_path[0]}_compressed{format_extension}"
+    
+    # Update extension if it doesn't match the chosen format
+    current_ext = os.path.splitext(args.output_image)[1].lower()
+    if current_ext != format_extension.lower():
+        print(f"ℹ️  Note: Output will be saved as {args.format} format")
+        args.output_image = os.path.splitext(args.output_image)[0] + format_extension
+    
+    try:
+        # Read input image
+        print(f"🔄 Processing: {args.input_image}")
+        with open(args.input_image, 'rb') as f:
+            image_data = f.read()
+        
+        # Compress image
+        compressor.target_size_mb = args.target_size_mb
+        compressor.target_size_bytes = int(args.target_size_mb * 1024 * 1024)
+        
+        print(f"🎯 Target size: {format_bytes(compressor.target_size_bytes)}")
+        print()
+        
+        result = compressor.compress_image(
+            image_data,
+            target_size_bytes=compressor.target_size_bytes,
+            output_format=args.format,
+            resize_mode=args.resize_mode,
+            resize_value=args.resize_value,
+            resize_width=args.resize_width,
+            resize_height=args.resize_height
+        )
+        
+        # Save compressed image
+        with open(args.output_image, 'wb') as f:
+            f.write(result['compressed_data'])
+        
+        # Print results
+        print()
+        print("✅ Compression complete!")
+        print(f"📁 Output saved as: {args.output_image}")
+        print()
+        print("📁 Compression Summary:")
+        print(f"   Original size: {format_bytes(result['original_size'])}")
+        print(f"   Final size: {format_bytes(result['final_size'])}")
+        print(f"   Space saved: {format_bytes(result['original_size'] - result['final_size'])} ({((result['original_size'] - result['final_size']) / result['original_size'] * 100):.1f}%)")
+        print(f"   Compression ratio: {result['compression_ratio']:.1f}x")
+        print(f"   Output format: {result.get('output_format', args.format)}")
+        print(f"   Quality used: {result['quality_used']}")
+        
+        if result.get('resize_mode') and result['resize_mode'] != 'max_dimension':
+            print(f"   Resize mode: {result['resize_mode']}")
+            if result.get('resize_value'):
+                print(f"   Resize value: {result['resize_value']}")
+            if result.get('resize_width'):
+                print(f"   Resize width: {result['resize_width']}")
+            if result.get('resize_height'):
+                print(f"   Resize height: {result['resize_height']}")
+        
+        if result['dimensions_changed']:
+            print(f"   Original dimensions: {result['original_dimensions'][0]}×{result['original_dimensions'][1]}")
+            print(f"   Final dimensions: {result['final_dimensions'][0]}×{result['final_dimensions'][1]}")
+        else:
+            print(f"   Dimensions: {result['final_dimensions'][0]}×{result['final_dimensions'][1]} (unchanged)")
+            
+        print()
+        print("🎉 Image compression successful!")
+        
+    except Exception as e:
+        print(f"❌ Error: {str(e)}")
+        sys.exit(1)
+
+
+# Entry point handler
+if __name__ == "__main__":
+    # Check if running with command line arguments (CLI mode)
+    if len(sys.argv) > 1:
+        # CLI mode
+        main()
+    else:
+        # Default testing mode
+        print("🚀 Unified Image Compressor Module")
+        print("=" * 50)
+        print("📦 Module loaded successfully!")
+        print()
+        
+        compressor = ImageCompressor()
+        print("🔧 Configuration:")
+        print(f"   Target size: {compressor.target_size_mb}MB ({compressor.target_size_bytes:,} bytes)")
+        print(f"   Quality range: {compressor.min_quality} - {compressor.max_quality}")
+        print(f"   Max dimension: {compressor.max_dimension}px")
+        print()
+        
+        print("🎨 Supported formats:")
+        for fmt, info in compressor.supported_formats.items():
+            quality_support = "✅" if info['supports_quality'] else "❌"
+            transparency_support = "✅" if info['supports_transparency'] else "❌"
+            print(f"   {fmt:<6} | Quality: {quality_support} | Transparency: {transparency_support} | Ext: {info['extension']}")
+        print()
+        
+        print("📏 Resize modes:")
+        for mode, desc in compressor.resize_modes.items():
+            print(f"   {mode:<15} - {desc}")
+        print()
+        
+        print("💡 Usage:")
+        print("   CLI: python image_compressor.py input.jpg --help")
+        print("   Lambda: Deploy to AWS and use lambda_handler(event, context)")
+        print("   Module: from image_compressor import ImageCompressor")
