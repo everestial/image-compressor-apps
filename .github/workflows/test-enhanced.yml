@@ -1,0 +1,335 @@
+name: Enhanced Test Suite
+
+on:
+  push:
+    branches: [ main, develop, feature/* ]
+  pull_request:
+    branches: [ main, develop ]
+  workflow_dispatch:
+
+jobs:
+  pytest-comprehensive:
+    name: Comprehensive Python Testing
+    runs-on: ubuntu-latest
+    
+    strategy:
+      matrix:
+        python-version: ['3.9', '3.10', '3.11']
+        
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+      
+    - name: Set up Python ${{ matrix.python-version }}
+      uses: actions/setup-python@v4
+      with:
+        python-version: ${{ matrix.python-version }}
+        
+    - name: Cache Python dependencies
+      uses: actions/cache@v3
+      with:
+        path: ~/.cache/pip
+        key: ${{ runner.os }}-pip-${{ matrix.python-version }}-${{ hashFiles('**/requirements*.txt') }}
+        restore-keys: |
+          ${{ runner.os }}-pip-${{ matrix.python-version }}-
+          ${{ runner.os }}-pip-
+          
+    - name: Install dependencies
+      run: |
+        cd aws-lambda-app/lambda-function
+        pip install -r requirements.txt
+        pip install -r ../../requirements-test.txt
+        
+    - name: Run pytest with coverage
+      run: |
+        cd /home/runner/work/image-compressor-apps/image-compressor-apps
+        python -m pytest tests/ -v --tb=short --cov=aws-lambda-app.lambda-function.image_compressor --cov-report=xml --cov-report=term
+        
+    - name: Upload coverage reports
+      uses: codecov/codecov-action@v3
+      if: matrix.python-version == '3.9'
+      with:
+        file: ./coverage.xml
+        flags: unittests
+        name: codecov-umbrella
+        fail_ci_if_error: false
+
+  integration-tests:
+    name: Integration Tests  
+    runs-on: ubuntu-latest
+    needs: pytest-comprehensive
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+      
+    - name: Set up Python 3.9
+      uses: actions/setup-python@v4
+      with:
+        python-version: '3.9'
+        
+    - name: Install dependencies
+      run: |
+        cd aws-lambda-app/lambda-function
+        pip install -r requirements.txt
+        pip install -r ../../requirements-test.txt
+        
+    - name: Test Lambda handler with real scenarios
+      run: |
+        python -c "
+        import sys
+        import os
+        sys.path.insert(0, os.path.join(os.getcwd(), 'aws-lambda-app', 'lambda-function'))
+        
+        from image_compressor import lambda_handler, ImageCompressor
+        import json
+        import base64
+        from PIL import Image
+        from io import BytesIO
+        
+        print('🧪 Testing Lambda handler with different scenarios...')
+        
+        # Create test image
+        img = Image.new('RGB', (200, 200), color='red')
+        buffer = BytesIO()
+        img.save(buffer, format='JPEG', quality=85)
+        image_base64 = base64.b64encode(buffer.getvalue()).decode('utf-8')
+        
+        # Test 1: Basic compression
+        event = {
+            'body': {
+                'image_data': image_base64,
+                'target_size_mb': 0.1
+            }
+        }
+        result = lambda_handler(event, None)
+        assert result['statusCode'] == 200
+        print('✅ Test 1: Basic compression passed')
+        
+        # Test 2: Format conversion
+        event = {
+            'body': {
+                'image_data': image_base64,
+                'output_format': 'WEBP',
+                'resize_mode': 'percentage',
+                'resize_value': 75
+            }
+        }
+        result = lambda_handler(event, None)
+        assert result['statusCode'] == 200
+        body = json.loads(result['body'])
+        assert body['compression_info']['output_format'] == 'WEBP'
+        print('✅ Test 2: Format conversion passed')
+        
+        # Test 3: Error handling
+        event = {'body': {'target_size_mb': 1.0}}
+        result = lambda_handler(event, None)
+        assert result['statusCode'] == 400
+        print('✅ Test 3: Error handling passed')
+        
+        print('🎉 All integration tests passed!')
+        "
+        
+    - name: Performance benchmarking
+      run: |
+        python -c "
+        import sys
+        import os
+        import time
+        sys.path.insert(0, os.path.join(os.getcwd(), 'aws-lambda-app', 'lambda-function'))
+        
+        from image_compressor import ImageCompressor
+        from PIL import Image
+        from io import BytesIO
+        
+        print('⚡ Performance benchmarking...')
+        
+        # Create various test images
+        compressor = ImageCompressor()
+        
+        for size in [(100, 100), (500, 500), (1000, 1000)]:
+            img = Image.new('RGB', size, color='blue')
+            buffer = BytesIO()
+            img.save(buffer, format='JPEG', quality=95)
+            image_data = buffer.getvalue()
+            
+            start_time = time.time()
+            result = compressor.compress_image(image_data, target_size_bytes=500000)
+            end_time = time.time()
+            
+            duration = end_time - start_time
+            print(f'  {size[0]}x{size[1]}: {duration:.2f}s - {result[\"compression_ratio\"]:.1f}x compression')
+        
+        print('✅ Performance benchmark completed')
+        "
+
+  code-quality:
+    name: Code Quality & Security
+    runs-on: ubuntu-latest
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+      
+    - name: Set up Python 3.9
+      uses: actions/setup-python@v4
+      with:
+        python-version: '3.9'
+        
+    - name: Install quality tools
+      run: |
+        pip install flake8 black isort mypy bandit safety
+        
+    - name: Run flake8 linting
+      run: |
+        flake8 aws-lambda-app/lambda-function/ --max-line-length=88 --ignore=E203,W503
+        flake8 tests/ --max-line-length=88 --ignore=E203,W503
+        echo "✅ Flake8 linting passed"
+        
+    - name: Check code formatting with Black
+      run: |
+        black --check --diff aws-lambda-app/lambda-function/
+        black --check --diff tests/
+        echo "✅ Black formatting check passed"
+        
+    - name: Check import sorting with isort
+      run: |
+        isort --check-only --diff aws-lambda-app/lambda-function/
+        isort --check-only --diff tests/
+        echo "✅ Import sorting check passed"
+        
+    - name: Type checking with mypy
+      run: |
+        mypy aws-lambda-app/lambda-function/ --ignore-missing-imports --no-strict-optional
+        echo "✅ Type checking passed"
+        
+    - name: Security analysis with bandit
+      run: |
+        bandit -r aws-lambda-app/lambda-function/ -ll
+        echo "✅ Security analysis passed"
+        
+    - name: Dependency vulnerability check
+      run: |
+        safety check --file aws-lambda-app/lambda-function/requirements.txt
+        safety check --file requirements-test.txt  
+        echo "✅ Dependency security check passed"
+
+  docker-comprehensive:
+    name: Docker Build & Test
+    runs-on: ubuntu-latest
+    needs: pytest-comprehensive
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+      
+    - name: Set up Docker Buildx
+      uses: docker/setup-buildx-action@v3
+      
+    - name: Build Docker image with caching
+      uses: docker/build-push-action@v5
+      with:
+        context: .
+        file: ./Dockerfile.docker-app
+        platforms: linux/amd64
+        tags: test-image:${{ github.sha }}
+        cache-from: type=gha
+        cache-to: type=gha,mode=max
+        load: true
+        
+    - name: Test Docker container startup
+      run: |
+        # Start container
+        docker run -d --name test-container -p 8080:8080 test-image:${{ github.sha }}
+        
+        # Wait for startup with timeout
+        timeout=30
+        count=0
+        while [ $count -lt $timeout ]; do
+          if curl -f http://localhost:8080/health; then
+            echo "✅ Container started successfully"
+            break
+          fi
+          count=$((count + 1))
+          sleep 1
+        done
+        
+        if [ $count -eq $timeout ]; then
+          echo "❌ Container failed to start within ${timeout} seconds"
+          docker logs test-container
+          exit 1
+        fi
+        
+    - name: Test Docker endpoints
+      run: |
+        # Test health endpoint
+        curl -f http://localhost:8080/health
+        echo "✅ Health endpoint working"
+        
+        # Test info endpoint  
+        curl -f http://localhost:8080/info
+        echo "✅ Info endpoint working"
+        
+        # Test upload page
+        curl -f -I http://localhost:8080/
+        echo "✅ Upload page accessible"
+        
+    - name: Test container resource usage
+      run: |
+        # Check container stats
+        docker stats --no-stream test-container
+        echo "✅ Container resource check completed"
+        
+    - name: Cleanup
+      if: always()
+      run: |
+        docker stop test-container || true
+        docker rm test-container || true
+
+  sam-build-test:
+    name: SAM Build & Package
+    runs-on: ubuntu-latest
+    needs: pytest-comprehensive
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+      
+    - name: Set up Python 3.9
+      uses: actions/setup-python@v4
+      with:
+        python-version: '3.9'
+        
+    - name: Install AWS SAM CLI
+      uses: aws-actions/setup-sam@v2
+      
+    - name: Validate SAM template
+      run: |
+        sam validate --template template.yaml
+        echo "✅ SAM template validation passed"
+        
+    - name: Build SAM application
+      run: |
+        sam build --use-container --template template.yaml
+        echo "✅ SAM build completed"
+        
+    - name: Test SAM local functionality (if applicable)
+      run: |
+        # Note: This would need Docker and more setup for full local testing
+        # For now, just verify the build artifacts exist
+        ls -la .aws-sam/build/
+        test -f .aws-sam/build/ImageCompressorFunction/image_compressor.py
+        echo "✅ SAM build artifacts verified"
+        
+    - name: Package SAM artifacts
+      run: |
+        mkdir -p build-artifacts
+        cp -r .aws-sam/build/* build-artifacts/
+        tar -czf sam-build-${{ github.sha }}.tar.gz build-artifacts/
+        
+    - name: Upload SAM build artifacts
+      uses: actions/upload-artifact@v4
+      with:
+        name: sam-build-${{ github.sha }}
+        path: sam-build-${{ github.sha }}.tar.gz
+        retention-days: 30
