@@ -222,7 +222,7 @@ class ImageCompressor:
             original_dimensions = image.size
 
             print(
-                f"📸 Original image: {original_dimensions[0]}x{original_dimensions[1]}, Size: {original_size:,} bytes ({original_size/1024/1024:.2f} MB)"
+                f"📸 Original image: {original_dimensions[0]}x{original_dimensions[1]}, Size: {original_size:,} bytes ({original_size / 1024 / 1024:.2f} MB)"
             )
             print(f"🎯 Target format: {output_format}")
 
@@ -314,7 +314,7 @@ class ImageCompressor:
                     compressed_size = len(compressed_data)
 
                     print(
-                        f"   Quality {mid_quality}: {compressed_size:,} bytes ({compressed_size/1024/1024:.2f} MB)"
+                        f"   Quality {mid_quality}: {compressed_size:,} bytes ({compressed_size / 1024 / 1024:.2f} MB)"
                     )
 
                     if compressed_size <= target_size_bytes:
@@ -407,7 +407,7 @@ def lambda_handler(event, context):
             # If body is a string, it might be JSON
             try:
                 body = json.loads(event["body"])
-            except:
+            except (json.JSONDecodeError, TypeError, KeyError):
                 body = event
         else:
             body = event.get("body", event)
