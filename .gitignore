@@ -82,14 +82,8 @@ test_output/
 # ===================
 # Archive & Backup
 # ===================
-# Keep archive folder but ignore very large files
-archive/*.jpg
-archive/*.jpeg
-archive/*.png
-archive/*.webp
-archive/*.zip
-!archive/*.py
-!archive/README.md
+# Exclude entire archive folder (contains old/backup files)
+archive/
 
 # ===================
 # CI/CD & GitHub
